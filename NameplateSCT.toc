@@ -1,0 +1,16 @@
+## Interface: 120105, 16001
+## Version: 1.75
+## Title: NameplateSCT
+## Author: AcidBomb
+## SavedVariables: NameplateSCTDB
+## Notes: Nameplate-based scrolling combat text.
+## OptionalDeps: Ace3, LibEasing
+## IconTexture: Interface\Addons\NameplateSCT\logo.tga
+## X-Curse-Project-ID: 1792629
+## X-Wago-ID: rN4VDxKD
+
+embeds.xml
+Locales\locale.xml
+NameplateSCT.lua
+Options\Widgets.lua
+Options\Settings.lua
