@@ -1,0 +1,122 @@
+name: Verify & Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Lua 5.1 compiler and zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1 zip
+
+      - name: Verify Lua 5.1 syntax
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            luac5.1 -p "$file"
+            count=$((count + 1))
+          done < <(find . -name '*.lua' -not -path './.git/*' -print0)
+          echo "luac5.1 -p passed for ${count} Lua files."
+
+      - name: Verify UTF-8 (no BOM), TOC metadata, and Locale parity
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          function walk(dir) {
+            let out = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (entry.name === '.git' || entry.name === '.github' || entry.name === 'dist') continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out = out.concat(walk(full));
+              else out.push(full);
+            }
+            return out;
+          }
+
+          const files = walk('.');
+          for (const f of files) {
+            if (/\.(lua|toc|xml)$/i.test(f)) {
+              const buf = fs.readFileSync(f);
+              if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+                throw new Error(`UTF-8 BOM found in ${f}`);
+              }
+            }
+          }
+
+          const rootTocs = fs.readdirSync('.').filter(f => f.endsWith('.toc'));
+          if (rootTocs.length !== 7) {
+            throw new Error(`Expected 7 root .toc files, got ${rootTocs.length}`);
+          }
+          for (const toc of rootTocs) {
+            const txt = fs.readFileSync(toc, 'utf8');
+            for (const field of ['## Title-zhCN:', '## Notes-zhCN:', '## Title-zhTW:', '## Notes-zhTW:']) {
+              if (!txt.includes(field)) throw new Error(`${toc} missing ${field}`);
+            }
+          }
+
+          function parseLocale(file) {
+            const src = fs.readFileSync(file, 'utf8');
+            const map = new Map();
+            const re = /\bL\s*\[\s*"((?:[^"\\]|\\.)*)"\s*\]\s*=\s*(true|"((?:[^"\\]|\\.)*)")/g;
+            for (const m of src.matchAll(re)) {
+              const k = JSON.parse('"' + m[1] + '"');
+              const v = m[2] === 'true' ? k : JSON.parse('"' + m[3] + '"');
+              if (map.has(k)) throw new Error(`Duplicate key in ${file}: ${k}`);
+              map.set(k, v);
+            }
+            return map;
+          }
+
+          const enUS = parseLocale('Locales/enUS.lua');
+          const zhCN = parseLocale('Locales/zhCN.lua');
+          const zhTW = parseLocale('Locales/zhTW.lua');
+          for (const k of enUS.keys()) {
+            if (!zhCN.has(k) || !zhCN.get(k)) throw new Error(`zhCN missing/empty key: ${k}`);
+            if (!zhTW.has(k) || !zhTW.get(k)) throw new Error(`zhTW missing/empty key: ${k}`);
+          }
+          console.log(`Locale parity passed: enUS=${enUS.size}, zhCN=${zhCN.size}, zhTW=${zhTW.size}`);
+          EOF
+
+      - name: Build addon zip package
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/NameplateSCT
+          cp -r *.toc embeds.xml LICENSE CHANGELOG.md README.md README.zh-CN.md NameplateSCT.lua Libs Locales Media Options dist/NameplateSCT/
+          (cd dist && zip -r "../NameplateSCT-${GITHUB_REF_NAME}.zip" NameplateSCT)
+          ls -lh "NameplateSCT-${GITHUB_REF_NAME}.zip"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          ASSET="NameplateSCT-${TAG}.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" \
+              --title "NameplateSCT ${TAG} (简繁中文汉化版)" \
+              --generate-notes
+          fi

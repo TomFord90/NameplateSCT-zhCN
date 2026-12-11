@@ -1,5 +1,7 @@
 # 🎯 NameplateSCT
 
+> 🇨🇳 **[简体中文说明 / 汉化版安装与维护指南 (README.zh-CN.md)](README.zh-CN.md)**
+
 **Your damage numbers, on the nameplate they actually landed on.**
 
 [![Version](https://img.shields.io/badge/version-1.75-FF8D0A?style=for-the-badge)](CHANGELOG.md)
