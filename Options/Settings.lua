@@ -14,6 +14,15 @@ local W = NS.W
 if not W then return end
 local C = W.C
 
+local L = NS.L
+local function tr(key)
+	return (L and rawget(L, key)) or key
+end
+
+local function asciiLower(value)
+	return (tostring(value or ""):gsub("[A-Z]", string.lower))
+end
+
 local WINDOW_WIDTH, WINDOW_HEIGHT = 1200, 800
 local SIDEBAR_WIDTH, HEADER_HEIGHT = 232, 76
 -- Chrome: a page header above the scroll area and a status bar under it, so the window
@@ -34,6 +43,68 @@ local ensurePage
 local selectedPageId
 local refreshables = {}
 local pageRefreshHooks = {}
+local pageById = {}
+local currentSection = { title = "", rawTitle = "" }
+
+local SEARCH_SYNONYMS = {
+	{ triggers = { "姓名板", "nameplate" }, extra = "血条 名条 血條 名條" },
+	{ triggers = { "暴击", "暴擊", "crit" }, extra = "爆击 致命一击 爆擊 致命一擊" },
+	{ triggers = { "未命中", "miss", "avoidance" }, extra = "闪避 躲闪 招架 格挡 免疫 抵抗 吸收 偏斜 閃避 躲閃 格擋" },
+	{ triggers = { "自动攻击", "自動攻擊", "auto attack", "auto-attack", "melee" }, extra = "平砍 白字 普攻 近战 近戰" },
+	{ triggers = { "持续伤害", "持續傷害", "damage over time", "periodic", "dot" }, extra = "dot 流血 跳字 周期伤害 週期傷害" },
+	{ triggers = { "缩写", "縮寫", "number style", "truncate", "thousands" }, extra = "单位 單位 万 萬 k m w 简写 簡寫 格式化 千分位 逗号 逗號" },
+	{ triggers = { "轮廓", "輪廓", "阴影", "陰影", "outline", "shadow", "font" }, extra = "描边 描邊 阴影 陰影 字体 字體 字号 字號" },
+	{ triggers = { "层级", "層級", "layering", "strata" }, extra = "框体层级 框架層級 遮挡 遮擋 置顶 置頂" },
+	{ triggers = { "屏幕", "螢幕", "screen" }, extra = "固定位置 屏幕区域 螢幕區域" },
+	{ triggers = { "暴雪", "blizzard" }, extra = "原生 自带 內建 系统伤害数字 系統傷害數字 fct sct" },
+}
+
+local function buildSearchText(record)
+	local parts = {
+		record.label,
+		record.rawLabel,
+		record.path,
+		record.tip,
+		record.rawTip,
+		record.section,
+		record.rawSection,
+		record.keywords,
+	}
+	local page = record.page and pageById[record.page]
+	if page then
+		parts[#parts + 1] = page.title
+		parts[#parts + 1] = page.rawTitle
+		parts[#parts + 1] = page.group
+		parts[#parts + 1] = page.rawGroup
+	end
+	if type(record.options) == "table" then
+		for _, opt in ipairs(record.options) do
+			parts[#parts + 1] = opt.text
+			parts[#parts + 1] = opt.rawText
+		end
+	end
+	if record.kind == "hex" then
+		parts[#parts + 1] = "颜色 色彩 顏色 色值 hex"
+	end
+
+	local buf = {}
+	for i = 1, #parts do
+		local item = parts[i]
+		if item and item ~= "" then
+			buf[#buf + 1] = tostring(item)
+		end
+	end
+	local lower = asciiLower(table.concat(buf, " "))
+	for _, entry in ipairs(SEARCH_SYNONYMS) do
+		for _, trigger in ipairs(entry.triggers) do
+			if lower:find(trigger, 1, true) then
+				lower = lower .. " " .. asciiLower(entry.extra)
+				break
+			end
+		end
+	end
+	return lower
+end
 
 -- Every control records the profile path it owns and the setter the widget drives. The test
 -- harness uses this to prove, in both directions, that each saved key has a control and
@@ -72,6 +143,7 @@ local function declareControl(kind, path, setter, extra)
 	if extra then
 		for key, value in pairs(extra) do record[key] = value end
 	end
+	record.searchText = buildSearchText(record)
 	controls[#controls + 1] = record
 end
 
@@ -173,10 +245,10 @@ end
 -- A gated row says in its own label why it is not available.
 local function presentLabel(label, path)
 	if CLEU_ONLY[path] and not hasCombatLog() then
-		return label .. "  ·  combat log only"
+		return label .. tr("  ·  combat log only")
 	end
 	if RESTRICTED_ONLY[path] and hasCombatLog() then
-		return label .. "  ·  Forever / Midnight only"
+		return label .. tr("  ·  Forever / Midnight only")
 	end
 	return label
 end
@@ -209,15 +281,21 @@ local function rgbOf(color)
 	return color[1], color[2], color[3]
 end
 
-local function clientLabel()
+local function rawClientLabel()
 	if NS.isForever then return "Forever (Camelot)" end
 	if NS.isMidnight then return "Retail" end
 	return "Classic"
 end
 
+local function clientLabel()
+	if NS.isForever then return tr("Forever (Camelot)") end
+	if NS.isMidnight then return tr("Retail") end
+	return tr("Classic client")
+end
+
 local function sourceLabel()
 	if NS.hasCombatRestrictions then return "UNIT_COMBAT" end
-	return "Combat log (CLEU)"
+	return tr("Combat log (CLEU)")
 end
 
 --------------------------------------------------------------------------------
@@ -228,20 +306,28 @@ end
 -- once, single-threaded, so a temporarily narrower width is safe.
 local ROW_WIDTH = CONTENT_WIDTH
 
-local function section(content, y, title)
+local function section(content, y, titleKey)
 	if y < 0 then y = y - SECTION_GAP end
+	local title = tr(titleKey)
+	currentSection = { title = title, rawTitle = titleKey }
 	W.Section(content, title, y, ROW_WIDTH)
 	return y - 26
 end
 
-local function toggle(content, y, label, path, tip, onChange, enabledWhen)
+local function toggle(content, y, labelKey, path, tipKey, onChange, enabledWhen)
 	local function apply(value)
 		SetPath(path, value)
 		if onChange then onChange(value) end
 		refreshSoon()
 	end
-	label = presentLabel(label, path)
-	declareControl("toggle", path, apply, { label = label, enabled = enabledWhen, gated = enabledWhen ~= nil })
+	local label = presentLabel(tr(labelKey), path)
+	local tip = tipKey and tr(tipKey) or nil
+	declareControl("toggle", path, apply, {
+		label = label, rawLabel = labelKey,
+		tip = tip, rawTip = tipKey,
+		section = currentSection.title, rawSection = currentSection.rawTitle,
+		enabled = enabledWhen, gated = enabledWhen ~= nil,
+	})
 	local _, control = W.ToggleRow(content, y, label,
 		function() return GetPath(path) end, apply, ROW_WIDTH, tip, enabledWhen)
 	controls[#controls].control = control
@@ -249,14 +335,16 @@ local function toggle(content, y, label, path, tip, onChange, enabledWhen)
 	return y - ROW
 end
 
-local function slider(content, y, label, path, minimum, maximum, step, formatter, enabledWhen)
+local function slider(content, y, labelKey, path, minimum, maximum, step, formatter, enabledWhen)
 	local function apply(value)
 		SetPath(path, value)
 		refreshSoon(0.1)
 	end
-	label = presentLabel(label, path)
+	local label = presentLabel(tr(labelKey), path)
 	declareControl("slider", path, apply, {
-		label = label, min = minimum, max = maximum, step = step,
+		label = label, rawLabel = labelKey,
+		section = currentSection.title, rawSection = currentSection.rawTitle,
+		min = minimum, max = maximum, step = step,
 		formatter = formatter, enabled = enabledWhen, gated = enabledWhen ~= nil,
 	})
 	local _, control = W.SliderRow(content, y, label, minimum, maximum, step,
@@ -267,15 +355,17 @@ local function slider(content, y, label, path, minimum, maximum, step, formatter
 end
 
 -- One value from a list. The widget opens the shared selection menu; see W.SelectRow.
-local function select(content, y, label, path, options, onChange, enabledWhen)
+local function select(content, y, labelKey, path, options, onChange, enabledWhen)
 	local function apply(value)
 		SetPath(path, value)
 		if onChange then onChange(value) end
 		refreshSoon()
 	end
-	label = presentLabel(label, path)
+	local label = presentLabel(tr(labelKey), path)
 	declareControl("select", path, apply, {
-		label = label, options = options, enabled = enabledWhen, gated = enabledWhen ~= nil,
+		label = label, rawLabel = labelKey,
+		section = currentSection.title, rawSection = currentSection.rawTitle,
+		options = options, enabled = enabledWhen, gated = enabledWhen ~= nil,
 	})
 	local _, control = W.SelectRow(content, y, label, options,
 		function() return GetPath(path) end, apply, ROW_WIDTH, enabledWhen)
@@ -292,7 +382,7 @@ local function normalizeHex(value)
 	return nil
 end
 
-local function hexField(content, y, label, path, enabledWhen)
+local function hexField(content, y, labelKey, path, enabledWhen)
 	local function apply(value)
 		local normalized = normalizeHex(value)
 		if normalized then
@@ -300,9 +390,11 @@ local function hexField(content, y, label, path, enabledWhen)
 			refreshSoon()
 		end
 	end
-	label = presentLabel(label, path)
+	local label = presentLabel(tr(labelKey), path)
 	declareControl("hex", path, apply, {
-		label = label, normalize = normalizeHex, enabled = enabledWhen, gated = enabledWhen ~= nil,
+		label = label, rawLabel = labelKey,
+		section = currentSection.title, rawSection = currentSection.rawTitle,
+		normalize = normalizeHex, enabled = enabledWhen, gated = enabledWhen ~= nil,
 	})
 	local _, box, swatch = W.ColourRow(content, y, label,
 		function() return GetPath(path) end, apply, ROW_WIDTH, normalizeHex, enabledWhen)
@@ -337,7 +429,8 @@ local function animationOptions()
 	local labels = NS.animationValues or {}
 	local options = {}
 	for _, key in ipairs(ANIMATION_ORDER) do
-		options[#options + 1] = { value = key, text = labels[key] or ANIMATION_FALLBACK[key] or key }
+		local rawText = ANIMATION_FALLBACK[key] or key
+		options[#options + 1] = { value = key, text = labels[key] or tr(rawText), rawText = rawText }
 	end
 	return options
 end
@@ -347,56 +440,66 @@ local function fontOptions()
 	local names = SharedMedia and SharedMedia:List("font") or {}
 	local options = {}
 	for _, name in ipairs(names) do
-		options[#options + 1] = { value = name, text = name }
+		options[#options + 1] = { value = name, text = name, rawText = name }
 	end
 	if #options == 0 then
-		options[1] = { value = "Friz Quadrata TT", text = "Friz Quadrata TT" }
+		options[1] = { value = "Friz Quadrata TT", text = "Friz Quadrata TT", rawText = "Friz Quadrata TT" }
 	end
 	return options
 end
+
+local STRATA_LABELS = {
+	BACKGROUND = "Background",
+	LOW = "Low",
+	MEDIUM = "Medium",
+	HIGH = "High",
+	DIALOG = "Dialog",
+	TOOLTIP = "Tooltip",
+}
 
 local function strataOptions()
 	local names = NS.strataNames or {}
 	local options = {}
 	for index, name in ipairs(names) do
-		options[#options + 1] = { value = index, text = name }
+		local labelKey = STRATA_LABELS[name] or name
+		options[#options + 1] = { value = index, text = tr(labelKey), rawText = name }
 	end
 	return options
 end
 
 local DISPLAY_MODE_OPTIONS = {
-	{ value = "nameplates", text = "Nameplates" },
-	{ value = "screen", text = "Screen" },
+	{ value = "nameplates", text = tr("Nameplates"), rawText = "Nameplates" },
+	{ value = "screen", text = tr("Screen"), rawText = "Screen" },
 }
 
 local ATTRIBUTION_MODE_OPTIONS = {
-	{ value = "strict", text = "Strict (your hits & heals only)" },
-	{ value = "balanced", text = "Balanced (allow untargeted AoE)" },
-	{ value = "all", text = "Everything nearby (all sources)" },
+	{ value = "strict", text = tr("Strict (your hits & heals only)"), rawText = "Strict (your hits & heals only)" },
+	{ value = "balanced", text = tr("Balanced (allow untargeted AoE)"), rawText = "Balanced (allow untargeted AoE)" },
+	{ value = "all", text = tr("Everything nearby (all sources)"), rawText = "Everything nearby (all sources)" },
 }
 
 local TRUNCATE_OPTIONS = {
-	{ value = "NONE", text = "Full number" },
-	{ value = "WESTERN", text = "k / M" },
-	{ value = "EASTASIA", text = "East Asian (w)" },
+	{ value = "NONE", text = tr("Full number"), rawText = "Full number" },
+	{ value = "WESTERN", text = tr("k / M"), rawText = "k / M" },
+	{ value = "EASTASIA", text = tr("East Asian (w)"), rawText = "East Asian (w)" },
 }
 
 local FLAG_OPTIONS = {
-	{ value = "OUTLINE", text = "Outline" },
-	{ value = "THICKOUTLINE", text = "Thick outline" },
-	{ value = "", text = "Plain" },
+	{ value = "OUTLINE", text = tr("Outline"), rawText = "Outline" },
+	{ value = "THICKOUTLINE", text = tr("Thick outline"), rawText = "Thick outline" },
+	{ value = "", text = tr("Plain"), rawText = "Plain" },
 }
 
 local PERSONAL_ANCHOR_OPTIONS = {
-	{ value = "screen", text = "Screen area" },
-	{ value = "unitframe", text = "Your unit frame" },
+	{ value = "screen", text = tr("Screen area"), rawText = "Screen area" },
+	{ value = "unitframe", text = tr("Your unit frame"), rawText = "Your unit frame" },
 }
 
 local ICON_POSITION_OPTIONS = {
-	{ value = "LEFT", text = "Left" },
-	{ value = "RIGHT", text = "Right" },
-	{ value = "TOP", text = "Top" },
-	{ value = "BOTTOM", text = "Bottom" },
+	{ value = "LEFT", text = tr("Left"), rawText = "Left" },
+	{ value = "RIGHT", text = tr("Right"), rawText = "Right" },
+	{ value = "TOP", text = tr("Top"), rawText = "Top" },
+	{ value = "BOTTOM", text = tr("Bottom"), rawText = "Bottom" },
 }
 
 --------------------------------------------------------------------------------
@@ -407,10 +510,16 @@ local pages = {}
 local buildSearch
 local searchHint
 
-local function newPage(id, title, description, group, hidden)
+local function newPage(id, titleKey, descriptionKey, groupKey, hidden)
 	pages[#pages + 1] = {
-		id = id, title = title, description = description or "",
-		group = group or "", hidden = hidden == true,
+		id = id,
+		title = tr(titleKey),
+		rawTitle = titleKey,
+		description = descriptionKey and descriptionKey ~= "" and tr(descriptionKey) or "",
+		rawDescription = descriptionKey or "",
+		group = groupKey and groupKey ~= "" and tr(groupKey) or "",
+		rawGroup = groupKey or "",
+		hidden = hidden == true,
 	}
 	return pages[#pages]
 end
@@ -422,11 +531,11 @@ end
 local function formatUptime(seconds)
 	seconds = math.max(0, math.floor(seconds or 0))
 	if seconds >= 3600 then
-		return ("%dh %02dm"):format(math.floor(seconds / 3600), math.floor((seconds % 3600) / 60))
+		return (tr("%dh %02dm")):format(math.floor(seconds / 3600), math.floor((seconds % 3600) / 60))
 	elseif seconds >= 60 then
-		return ("%dm %02ds"):format(math.floor(seconds / 60), seconds % 60)
+		return (tr("%dm %02ds")):format(math.floor(seconds / 60), seconds % 60)
 	end
-	return ("%ds"):format(seconds)
+	return (tr("%ds")):format(seconds)
 end
 
 local function buildDashboard(content)
@@ -449,24 +558,24 @@ local function buildDashboard(content)
 	local tileWidth = math.floor((CONTENT_WIDTH - tileGap * 3) / 4)
 	local tiles = {
 		{
-			label = "EVENTS",
-			hint = "received",
+			label = tr("EVENTS"),
+			hint = tr("received"),
 			color = C.yellow,
 			getter = function() return tostring(diagnostics().events or 0) end,
 		},
 		{
-			label = "NUMBERS",
-			hint = "drawn",
+			label = tr("NUMBERS"),
+			hint = tr("drawn"),
 			color = C.good,
 			getter = function() return tostring(diagnostics().drawn or 0) end,
 		},
 		{
-			label = "DROPPED",
-			hint = "not drawn",
+			label = tr("DROPPED"),
+			hint = tr("not drawn"),
 			color = C.muted,
 			getter = function() return tostring(droppedTotal()) end,
 		},
-		{ label = "SOURCE", hint = "damage feed", color = C.text, getter = function() return sourceShort end },
+		{ label = tr("SOURCE"), hint = tr("damage feed"), color = C.text, getter = function() return sourceShort end },
 	}
 
 	local statTexts = {}
@@ -511,27 +620,27 @@ local function buildDashboard(content)
 
 	local actions = {
 		{
-			label = "Test number",
+			label = tr("Test number"),
 			style = "accent",
-			tooltip = "Draw one number on a nameplate to test the layout",
+			tooltip = tr("Draw one number on a nameplate to test the layout"),
 			onClick = function()
 				NS:DisplayText(nil, "1,234", GetPath("formatting.size") or 20,
 					GetPath("animations.ability") or "verticalUp", nil, false, nil, sampleUnit())
-				NS:SetStatus("Drew one test number.", "good")
+				NS:SetStatus(tr("Drew one test number."), "good")
 			end,
 		},
 		{
-			label = "Test on you",
-			tooltip = "Draw one number where damage you take appears",
+			label = tr("Test on you"),
+			tooltip = tr("Draw one number where damage you take appears"),
 			onClick = function()
 				NS:DisplayText(nil, "987", GetPath("formatting.size") or 20,
 					GetPath("animationsPersonal.normal") or "verticalUp", nil, false, nil, "player")
-				NS:SetStatus("Drew one test number on you.", "good")
+				NS:SetStatus(tr("Drew one test number on you."), "good")
 			end,
 		},
 		{
-			label = "Reset counters",
-			tooltip = "Set every diagnostic counter back to zero",
+			label = tr("Reset counters"),
+			tooltip = tr("Set every diagnostic counter back to zero"),
 			onClick = function()
 				local d = NS.diagnostics
 				if not d then return end
@@ -543,23 +652,23 @@ local function buildDashboard(content)
 				d.actions = {}
 				d.dropped = {}
 				d.lastDrop = nil
-				NS:SetStatus("Counters reset.", "good")
+				NS:SetStatus(tr("Counters reset."), "good")
 			end,
 		},
 		{
-			label = "Window probe",
-			tooltip = "Narrow both swing windows to 0.05 s for one solo fight: if the numbers stop, the damage follows your swing stamp a tick later. Copy details carries the histogram either way",
+			label = tr("Window probe"),
+			tooltip = tr("Narrow both swing windows to 0.05 s for one solo fight: if the numbers stop, the damage follows your swing stamp a tick later. Copy details carries the histogram either way"),
 			onClick = function()
 				if not NS.SetSwingProbe then return end
 				local tight = NS:SetSwingProbe() <= 0.06
 				local window = NS:SetSwingProbe(tight and "normal" or "tight")
-				NS:SetStatus(("Swing window %.2f s — %s"):format(window,
-					tight and "back to shipping" or "probe on: fight solo, then Copy details"), "good")
+				NS:SetStatus((tr("Swing window %.2f s — %s")):format(window,
+					tight and tr("back to shipping") or tr("probe on: fight solo, then Copy details")), "good")
 			end,
 		},
 		{
-			label = "Copy details",
-			tooltip = "Print a one-line diagnostic report to chat",
+			label = tr("Copy details"),
+			tooltip = tr("Print a one-line diagnostic report to chat"),
 			onClick = function()
 				local d = diagnostics()
 				local pools, active = 0, 0
@@ -600,7 +709,7 @@ local function buildDashboard(content)
 				local swingWindow = 0
 				if NS.SetSwingProbe then swingWindow = NS:SetSwingProbe() or 0 end
 				local message = ("NameplateSCT %s | %s | mode=%s | filter=%s | source=%s | win=%.2fs | events=%d drawn=%d dropped=%d | secret=%d refused=%d | swings=%d procs=%d | swinglag=%dms n=%d hist=%s+%d net=%s | pool=%d/%d | fct=%s | fctvars=%d/%d | actions=%s")
-					:format(addonVersion(), clientLabel(), tostring(GetPath("displayMode")),
+					:format(addonVersion(), rawClientLabel(), tostring(GetPath("displayMode")),
 						tostring(GetPath("attributionMode")),
 						tostring(d.path or "?"), swingWindow, d.events or 0, d.drawn or 0, droppedTotal(),
 						d.secret or 0, d.refused or 0, d.swings or 0, d.procs or 0,
@@ -610,7 +719,7 @@ local function buildDashboard(content)
 						#actionList > 0 and table.concat(actionList, ",") or "none")
 				if NS.Print then NS:Print(message) end
 				if db() then db().lastDiagnostics = message end
-				NS:SetStatus("Diagnostic line printed to chat.", "good")
+				NS:SetStatus(tr("Diagnostic line printed to chat."), "good")
 			end,
 		},
 	}
@@ -633,25 +742,25 @@ local function buildDashboard(content)
 	checksCard:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
 	W.Panel(checksCard, C.card, C.line)
 
-	W.Upper(checksCard, "WHAT THE ADDON CHECKS", 14, -10, C.dim)
+	W.Upper(checksCard, tr("WHAT THE ADDON CHECKS"), 14, -10, C.dim)
 
 	local checks = {
 		{
-			label = "Addon enabled",
-			hint = "turn it on below",
+			label = tr("Addon enabled"),
+			hint = tr("turn it on below"),
 			pass = function()
 				local profile = db()
 				return profile ~= nil and profile.enabled == true
 			end,
 		},
 		{
-			label = "Event source subscribed",
-			hint = "reload the UI",
+			label = tr("Event source subscribed"),
+			hint = tr("reload the UI"),
 			pass = function() return diagnostics().registered == true end,
 		},
 		{
-			label = "Enemy nameplates visible",
-			hint = "enable enemy nameplates",
+			label = tr("Enemy nameplates visible"),
+			hint = tr("enable enemy nameplates"),
 			pass = function()
 				if GetPath("displayMode") == "screen" then return true end
 				local value = GetCVar and GetCVar("nameplateShowEnemies")
@@ -660,37 +769,37 @@ local function buildDashboard(content)
 			end,
 		},
 		{
-			label = "Combat events arriving",
-			hint = "hit something",
+			label = tr("Combat events arriving"),
+			hint = tr("hit something"),
 			pass = function()
 				local d = diagnostics()
 				return (d.lastEvent or 0) > 0 and (GetTime() - d.lastEvent) < 15
 			end,
 		},
 		{
-			label = "Numbers reaching the screen",
-			hint = "read the last drop reason",
+			label = tr("Numbers reaching the screen"),
+			hint = tr("read the last drop reason"),
 			pass = function()
 				local d = diagnostics()
 				return (d.lastDraw or 0) > 0 and (GetTime() - d.lastDraw) < 15
 			end,
 		},
 		{
-			label = "Blizzard text not doubling up",
+			label = tr("Blizzard text not doubling up"),
 			hint = function()
 				local state = NS.diagnostics or {}
 				if (state.fctFailed or 0) > 0 then
-					return "this client refused the CVar change"
+					return tr("this client refused the CVar change")
 				end
 				local profile = db()
 				if not profile or not profile.hideBlizzardFCT then
-					return "turn on Hide Blizzard's own numbers"
+					return tr("turn on Hide Blizzard's own numbers")
 				end
 				if NS.GetBlizzardFCTStatus then
-					local stopped, reason = NS:GetBlizzardFCTStatus()
-					if not stopped and reason then return reason end
+					local stopped, reason, localizedReason = NS:GetBlizzardFCTStatus()
+					if not stopped and (localizedReason or reason) then return localizedReason or reason end
 				end
-				return "reload the UI"
+				return tr("reload the UI")
 			end,
 			pass = function()
 				local profile = db()
@@ -703,11 +812,11 @@ local function buildDashboard(content)
 			end,
 		},
 		{
-			label = "No other addon drawing numbers",
+			label = tr("No other addon drawing numbers"),
 			hint = function()
 				local rivals = NS.GetNumberRivals and NS:GetNumberRivals() or {}
-				if #rivals == 0 then return "disable the other addon" end
-				return table.concat(rivals, ", ") .. " is also drawing"
+				if #rivals == 0 then return tr("disable the other addon") end
+				return (tr("%s is also drawing")):format(table.concat(rivals, ", "))
 			end,
 			pass = function()
 				if not NS.GetNumberRivals then return true end
@@ -734,17 +843,17 @@ local function buildDashboard(content)
 	countersCard:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, y)
 	W.Panel(countersCard, C.card, C.line)
 
-	local uptimeLabel = W.Upper(countersCard, "COUNTERS", 14, -10, C.dim)
+	local uptimeLabel = W.Upper(countersCard, tr("COUNTERS"), 14, -10, C.dim)
 
 	local counters = {
-		{ "Events received", function() return tostring(diagnostics().events or 0) end },
-		{ "Numbers drawn", function() return tostring(diagnostics().drawn or 0) end },
-		{ "Misses drawn", function() return tostring(diagnostics().misses or 0) end },
-		{ "Duplicates collapsed", function() return tostring(diagnostics().duplicates or 0) end },
-		{ "Secret amounts", function() return tostring(diagnostics().secret or 0) end },
-		{ "Client refusals", function() return tostring(diagnostics().refused or 0) end },
+		{ tr("Events received"), function() return tostring(diagnostics().events or 0) end },
+		{ tr("Numbers drawn"), function() return tostring(diagnostics().drawn or 0) end },
+		{ tr("Misses drawn"), function() return tostring(diagnostics().misses or 0) end },
+		{ tr("Duplicates collapsed"), function() return tostring(diagnostics().duplicates or 0) end },
+		{ tr("Secret amounts"), function() return tostring(diagnostics().secret or 0) end },
+		{ tr("Client refusals"), function() return tostring(diagnostics().refused or 0) end },
 		{
-			"Active / pooled",
+			tr("Active / pooled"),
 			function()
 				if not NS.GetPoolStats then return "-" end
 				local pooled, active = NS:GetPoolStats()
@@ -781,7 +890,7 @@ local function buildDashboard(content)
 	leftY = slider(content, leftY, "Distance", "shadow.distance", 0, 12, 0.5,
 		function(value) return ("%.1f px"):format(value) end, when("textShadow"))
 	leftY = slider(content, leftY, "Angle", "shadow.angle", 0, 360, 15,
-		function(value) return ("%d deg"):format(value) end, when("textShadow"))
+		function(value) return ("%d°"):format(value) end, when("textShadow"))
 
 	local rightColumn = CreateFrame("Frame", nil, content)
 	rightColumn:SetPoint("TOPLEFT", content, "TOPLEFT", columnWidth + 16, columnTop)
@@ -817,7 +926,7 @@ local function buildDashboard(content)
 		for _, entry in ipairs(counterRows) do
 			entry.region:SetText(tostring(entry.getter() or "0"))
 		end
-		uptimeLabel:SetText("COUNTERS  ·  UP " .. formatUptime(GetTime() - ((diagnostics()).startedAt or GetTime())))
+		uptimeLabel:SetText((tr("COUNTERS  ·  UP %s")):format(formatUptime(GetTime() - ((diagnostics()).startedAt or GetTime()))))
 
 		local d = diagnostics()
 		for _, row in ipairs(checkRows) do
@@ -826,7 +935,7 @@ local function buildDashboard(content)
 			row.dot:SetColorTexture(color[1], color[2], color[3])
 			local hint = row.check.hint
 			if type(hint) == "function" then hint = hint() end
-			row.state:SetText(passed and "OK" or hint)
+			row.state:SetText(passed and tr("OK") or hint)
 			row.state:SetTextColor(color[1], color[2], color[3])
 		end
 
@@ -841,21 +950,22 @@ local function buildDashboard(content)
 
 		local tone, message
 		if not profile or not profile.enabled then
-			tone, message = C.red, "The addon is disabled. Turn it on below."
+			tone, message = C.red, tr("The addon is disabled. Turn it on below.")
 		elseif d.registered ~= true then
-			tone, message = C.red, "No event source is subscribed. Reload the UI; if that fails, post the error log."
+			tone, message = C.red, tr("No event source is subscribed. Reload the UI; if that fails, post the error log.")
 		elseif events == 0 then
 			tone = C.yellow
-			message = "No combat events yet. Hit something; if this stays at zero, the event source is the problem."
+			message = tr("No combat events yet. Hit something; if this stays at zero, the event source is the problem.")
 		elseif drawn == 0 then
 			tone = C.yellow
-			message = ("Events arrive but nothing is drawn. Last drop: %s."):format(tostring(d.lastDrop or "unknown"))
+			local dropLabel = NS.FormatDropReason and NS:FormatDropReason(d.lastDrop or "unknown") or tostring(d.lastDrop or "unknown")
+			message = (tr("Events arrive but nothing is drawn. Last drop: %s.")):format(dropLabel)
 		elseif failed > 0 then
 			tone = C.yellow
-			message = ("Working (%d events, %d numbers), but %d check(s) need attention."):format(events, drawn, failed)
+			message = (tr("Working (%d events, %d numbers), but %d check(s) need attention.")):format(events, drawn, failed)
 		else
 			tone = C.good
-			message = ("Working: %d events received, %d numbers drawn, %d dropped."):format(events, drawn, droppedTotal())
+			message = (tr("Working: %d events received, %d numbers drawn, %d dropped.")):format(events, drawn, droppedTotal())
 		end
 
 		dot:SetColorTexture(tone[1], tone[2], tone[3])
@@ -864,9 +974,10 @@ local function buildDashboard(content)
 
 		if d.lastDrop then
 			local count = (d.dropped or {})[d.lastDrop] or 0
-			lastDropText:SetText(("Last drop: %s (%d)"):format(d.lastDrop, count))
+			local dropLabel = NS.FormatDropReason and NS:FormatDropReason(d.lastDrop) or tostring(d.lastDrop)
+			lastDropText:SetText((tr("Last drop: %s (%d)")):format(dropLabel, count))
 		else
-			lastDropText:SetText("Nothing dropped.")
+			lastDropText:SetText(tr("Nothing dropped."))
 		end
 	end
 
@@ -1011,11 +1122,11 @@ local function buildPreview(content, y)
 	end
 
 	local samples = {
-		sample(0, "ON YOUR TARGET", "formatting.size", "formatting.alpha"),
-		sample(292, "OFF-TARGET", "offTargetFormatting.size", "offTargetFormatting.alpha"),
+		sample(0, tr("ON YOUR TARGET"), "formatting.size", "formatting.alpha"),
+		sample(292, tr("OFF-TARGET"), "offTargetFormatting.size", "offTargetFormatting.alpha"),
 	}
 
-	W.Text(box, "Preview only. Numbers on screen use the same font, outline, colour and shadow.", nil, 0, CONTENT_WIDTH - 28, "regular", 11, C.dim)
+	W.Text(box, tr("Preview only. Numbers on screen use the same font, outline, colour and shadow."), nil, 0, CONTENT_WIDTH - 28, "regular", 11, C.dim)
 		:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 14, 8)
 
 	local function refreshSample(entry)
@@ -1204,7 +1315,7 @@ local function buildPosition(content)
 	y = slider(content, y, "Vertical variance", "yVariance", 0, 120, 1, function(value) return ("%d"):format(value) end)
 
 	y = section(content, y, "SCREEN AREAS")
-	W.Text(content, "Used when the display mode is Screen.", 0, y, CONTENT_WIDTH, "regular", 12, C.muted)
+	W.Text(content, tr("Used when the display mode is Screen."), 0, y, CONTENT_WIDTH, "regular", 12, C.muted)
 	y = y - 22
 
 	y = slider(content, y, "Outgoing horizontal", "screen.outgoingX", -900, 900, 5,
@@ -1243,7 +1354,7 @@ local function buildFilters(content)
 	y = toggle(content, y, "Enable the spell filter", "filterEnabled")
 	y = toggle(content, y, "Hide listed spells instead of allowing them", "inverseSpellFilter")
 
-	W.Text(content, "One spell name or ID per line.", 0, y, CONTENT_WIDTH, "regular", 12, C.muted)
+	W.Text(content, tr("One spell name or ID per line. Use 'melee' for white swings and 'missed' for misses/avoidance."), 0, y, CONTENT_WIDTH, "regular", 12, C.muted)
 	y = y - 22
 
 	local box = CreateFrame("EditBox", nil, content)
@@ -1260,11 +1371,23 @@ local function buildFilters(content)
 	box:SetScript("OnEditFocusLost", function(self)
 		NS:updateFilterTable(self:GetText() or "")
 	end)
+	function box:Refresh()
+		self:SetText(GetPath("filter") or "")
+	end
 	do
 		local function apply(value)
 			NS:updateFilterTable(tostring(value or ""))
 		end
-		declareControl("text", "filter", apply)
+		declareControl("text", "filter", apply, {
+			label = tr("Spell filter list"),
+			rawLabel = "Spell filter list",
+			tip = tr("One spell name or ID per line. Use 'melee' for white swings and 'missed' for misses/avoidance."),
+			rawTip = "One spell name or ID per line. Use 'melee' for white swings and 'missed' for misses/avoidance.",
+			section = currentSection.title,
+			rawSection = currentSection.rawTitle,
+			multiline = true,
+			keywords = "melee missed 平砍 白字 未命中 技能过滤 法術過濾",
+		})
 	end
 	box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	track(box)
@@ -1273,6 +1396,9 @@ local function buildFilters(content)
 	y = section(content, y, "NPC FILTER")
 
 	y = toggle(content, y, "Hide listed NPCs instead of allowing them", "inverseNPCFilter")
+
+	W.Text(content, tr("One NPC ID per line (e.g. 23682)."), 0, y, CONTENT_WIDTH, "regular", 12, C.muted)
+	y = y - 22
 
 	local npcBox = CreateFrame("EditBox", nil, content)
 	npcBox:SetSize(CONTENT_WIDTH - 8, 80)
@@ -1288,11 +1414,23 @@ local function buildFilters(content)
 	npcBox:SetScript("OnEditFocusLost", function(self)
 		NS:updateNPCFilterTable(self:GetText() or "")
 	end)
+	function npcBox:Refresh()
+		self:SetText(GetPath("npcFilter") or "")
+	end
 	do
 		local function apply(value)
 			NS:updateNPCFilterTable(tostring(value or ""))
 		end
-		declareControl("text", "npcFilter", apply)
+		declareControl("text", "npcFilter", apply, {
+			label = tr("NPC filter list"),
+			rawLabel = "NPC filter list",
+			tip = tr("One NPC ID per line (e.g. 23682)."),
+			rawTip = "One NPC ID per line (e.g. 23682).",
+			section = currentSection.title,
+			rawSection = currentSection.rawTitle,
+			multiline = true,
+			keywords = "npc 怪物 首领 首領 过滤 過濾",
+		})
 	end
 	npcBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	track(npcBox)
@@ -1310,16 +1448,19 @@ local function buildAbout(content)
 
 	local x = 152
 	W.Text(content, "NameplateSCT", x, -14, CONTENT_WIDTH - x, "semibold", 20, C.bright)
-	W.Text(content, ("Version %s"):format(addonVersion()), x, -42, CONTENT_WIDTH - x, "regular", 13, C.muted)
-	W.Text(content, "Scrolling combat text driven from nameplates.", x, -62, CONTENT_WIDTH - x, "regular", 13, C.dim)
+	W.Text(content, (tr("Version %s")):format(addonVersion()), x, -42, CONTENT_WIDTH - x, "regular", 13, C.muted)
+	W.Text(content, tr("Scrolling combat text driven from nameplates."), x, -62, CONTENT_WIDTH - x, "regular", 13, C.dim)
+
+	local displayModeValue = GetPath("displayMode") or "nameplates"
+	local displayModeText = displayModeValue == "screen" and tr("Screen") or tr("Nameplates")
 
 	local y = -94
 	local rows = {
-		{ "Client", clientLabel() },
-		{ "Combat source", sourceLabel() },
-		{ "Display mode", tostring(GetPath("displayMode") or "nameplates") },
-		{ "Settings", "/nsct" },
-		{ "Profiles", "AceDB profiles, managed below" },
+		{ tr("Client"), clientLabel() },
+		{ tr("Combat source"), sourceLabel() },
+		{ tr("Display mode"), displayModeText },
+		{ tr("Settings"), "/nsct" },
+		{ tr("Profiles"), tr("AceDB profiles, managed below") },
 	}
 
 	for _, entry in ipairs(rows) do
@@ -1333,33 +1474,33 @@ local function buildAbout(content)
 
 	local resetArmed = false
 	local resetButton
-	resetButton = W.Button(content, "Reset this profile to defaults", 250, 32, function()
+	resetButton = W.Button(content, tr("Reset this profile to defaults"), 250, 32, function()
 		-- Destructive and immediate: the first click asks, the second one acts.
 		if not resetArmed then
 			resetArmed = true
-			resetButton.label:SetText("Click again to confirm")
-			if NS.SetStatus then NS:SetStatus("This erases every setting in the current profile.", "warning") end
+			resetButton.label:SetText(tr("Click again to confirm"))
+			if NS.SetStatus then NS:SetStatus(tr("This erases every setting in the current profile."), "warning") end
 			return
 		end
 		resetArmed = false
-		resetButton.label:SetText("Reset this profile to defaults")
+		resetButton.label:SetText(tr("Reset this profile to defaults"))
 		if not (NS.db and NS.db.ResetProfile) then return end
 		NS.db:ResetProfile()
-		if NS.Print then NS:Print("NameplateSCT: profile reset to defaults.") end
+		if NS.Print then NS:Print(tr("NameplateSCT: profile reset to defaults.")) end
 		NS:RefreshScreenAnchors()
 		NS:ApplyBlizzardFCT()
 		NS:RefreshSettings()
-		if NS.SetStatus then NS:SetStatus("Profile reset to defaults.", "good") end
+		if NS.SetStatus then NS:SetStatus(tr("Profile reset to defaults."), "good") end
 	end)
 	resetButton:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
 
-	local profilesButton = W.Button(content, "Manage profiles (AceDB)", 250, 32, function()
+	local profilesButton = W.Button(content, tr("Manage profiles (AceDB)"), 250, 32, function()
 		if NS.OpenLegacyOptions then NS:OpenLegacyOptions() end
 	end, "quiet")
 	profilesButton:SetPoint("TOPLEFT", content, "TOPLEFT", 262, y)
 
 	y = y - 48
-	W.Text(content, "Default colours are also used when school colouring is off.", 0, y, CONTENT_WIDTH, "regular", 12, C.dim)
+	W.Text(content, tr("Default colours are also used when school colouring is off."), 0, y, CONTENT_WIDTH, "regular", 12, C.dim)
 	y = y - 20
 
 	return y - 40
@@ -1470,7 +1611,7 @@ local function buildBackup(content)
 	local y = 0
 	y = section(content, y, "EXPORT")
 
-	W.Text(content, "Keep a copy of your look, or share it. Select the block and press Ctrl+C to copy it.",
+	W.Text(content, tr("Keep a copy of your look, or share it. Select the block and press Ctrl+C to copy it."),
 		0, y, ROW_WIDTH, "regular", 12, C.muted)
 	y = y - 22
 
@@ -1487,15 +1628,15 @@ local function buildBackup(content)
 	exportBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 	y = y - 158
 
-	local generate = W.Button(content, "Generate", 140, 28, function()
+	local generate = W.Button(content, tr("Generate"), 140, 28, function()
 		exportBox:SetText(NS:ExportSettings())
 		exportBox:SetFocus()
 		exportBox:HighlightText()
-		NS:SetStatus("Settings block generated and selected; press Ctrl+C.", "good")
+		NS:SetStatus(tr("Settings block generated and selected; press Ctrl+C."), "good")
 	end, "accent")
 	generate:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
 
-	local copy = W.Button(content, "Select all", 140, 28, function()
+	local copy = W.Button(content, tr("Select all"), 140, 28, function()
 		exportBox:SetFocus()
 		exportBox:HighlightText()
 	end, "quiet")
@@ -1504,7 +1645,7 @@ local function buildBackup(content)
 	y = y - 28 - 22
 	y = section(content, y, "IMPORT")
 
-	W.Text(content, "Paste a block above into this box and press Import. Only settings this addon knows are applied.",
+	W.Text(content, tr("Paste a block above into this box and press Import. Only settings this addon knows are applied."),
 		0, y, ROW_WIDTH, "regular", 12, C.muted)
 	y = y - 22
 
@@ -1523,19 +1664,19 @@ local function buildBackup(content)
 
 	local armed = false
 	local importButton
-	importButton = W.Button(content, "Import", 140, 28, function()
+	importButton = W.Button(content, tr("Import"), 140, 28, function()
 		if not armed then
 			armed = true
-			importButton.label:SetText("Click again")
-			NS:SetStatus("Importing overwrites the current profile.", "warning")
+			importButton.label:SetText(tr("Click again"))
+			NS:SetStatus(tr("Importing overwrites the current profile."), "warning")
 			return
 		end
 		armed = false
-		importButton.label:SetText("Import")
+		importButton.label:SetText(tr("Import"))
 
 		local applied, refused = NS:ImportSettings(importBox:GetText() or "")
 		if refused < 0 then
-			NS:SetStatus("That does not look like a NameplateSCT settings block.", "warning")
+			NS:SetStatus(tr("That does not look like a NameplateSCT settings block."), "warning")
 			return
 		end
 
@@ -1545,7 +1686,7 @@ local function buildBackup(content)
 		NS:RefreshScreenAnchors()
 		NS:ApplyBlizzardFCT()
 		NS:RefreshSettings()
-		NS:SetStatus(("Imported %d settings, ignored %d."):format(applied, refused),
+		NS:SetStatus((tr("Imported %d settings, ignored %d.")):format(applied, refused),
 			refused > 0 and "warning" or "good")
 	end)
 	importButton:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y)
@@ -1558,7 +1699,7 @@ end
 -- The search page is only a container; its rows are the live controls, added by
 -- NS:SearchSettings as the query changes.
 buildSearch = function(content)
-	searchHint = W.Text(content, "Type to search every setting.", 0, -4, CONTENT_WIDTH, "regular", 13, C.dim)
+	searchHint = W.Text(content, tr("Type to search every setting."), 0, -4, CONTENT_WIDTH, "regular", 13, C.dim)
 	return 0
 end
 
@@ -1573,7 +1714,6 @@ newPage("about", "About", "Version, client details and profile management.", "AB
 newPage("backup", "Backup", "Copy your settings, or paste a block back in.", "DATA").build = buildBackup
 newPage("search", "Search", "Every setting that matches what you type in the box above.", "", true).build = buildSearch
 
-local pageById = {}
 for _, page in ipairs(pages) do pageById[page.id] = page end
 
 --------------------------------------------------------------------------------
@@ -1604,13 +1744,42 @@ local function searchRowFor(content, control)
 		row, widget = W.ColourRow(content, 0, control.label,
 			function() return GetPath(control.path) end, control.set, CONTENT_WIDTH,
 			control.normalize, control.enabled)
+	elseif control.kind == "text" and control.multiline then
+		height = 122
+		row = CreateFrame("Frame", nil, content)
+		row:SetSize(CONTENT_WIDTH, height)
+		row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+
+		W.Text(row, control.label, 0, -6, CONTENT_WIDTH, "medium", 14, C.text)
+		local box = CreateFrame("EditBox", nil, row)
+		box:SetSize(CONTENT_WIDTH - 8, 82)
+		box:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -30)
+		box:SetMultiLine(true)
+		box:SetAutoFocus(false)
+		box:SetMaxLetters(65535)
+		W.SetFont(box, "regular", 13)
+		box:SetTextInsets(8, 8, 6, 6)
+		box:SetTextColor(C.text[1], C.text[2], C.text[3])
+		W.Panel(box, C.field, C.edge)
+		box:SetScript("OnEscapePressed", function(self)
+			self:ClearFocus()
+			self:SetText(GetPath(control.path) or "")
+		end)
+		box:SetScript("OnEditFocusLost", function(self)
+			control.set(self:GetText() or "")
+		end)
+		function box:Refresh()
+			self:SetText(GetPath(control.path) or "")
+		end
+		box:Refresh()
+		widget = box
 	elseif control.kind == "text" then
 		height = SLIDER_ROW
 		row, widget = W.EditRow(content, 0, control.label,
 			function() return GetPath(control.path) end, control.set, CONTENT_WIDTH, nil, control.enabled)
 	else
 		row, widget = W.ToggleRow(content, 0, control.label,
-			function() return GetPath(control.path) end, control.set, CONTENT_WIDTH, nil, control.enabled)
+			function() return GetPath(control.path) end, control.set, CONTENT_WIDTH, control.tip, control.enabled)
 	end
 
 	track(widget)
@@ -1618,7 +1787,7 @@ local function searchRowFor(content, control)
 end
 
 local function matchesQuery(control, tokens)
-	local text = (tostring(control.label or "") .. " " .. tostring(control.path or "")):lower()
+	local text = control.searchText or asciiLower(tostring(control.label or "") .. " " .. tostring(control.path or ""))
 	for _, token in ipairs(tokens) do
 		if not text:find(token, 1, true) then return false end
 	end
@@ -1636,13 +1805,37 @@ function NS:SearchSettings(query)
 
 	local content = viewport.content
 	local tokens = {}
-	for token in tostring(query or ""):lower():gmatch("%S+") do tokens[#tokens + 1] = token end
+	for token in asciiLower(query or ""):gmatch("%S+") do tokens[#tokens + 1] = token end
 
 	for _, entry in pairs(searchRows) do entry.row:Hide() end
 
 	local found, y = 0, 0
 	if #tokens > 0 then
+		for _, page in ipairs(pages) do
+			if not page.hidden and page.id ~= "search" then
+				ensurePage(page.id)
+			end
+		end
+
+		local orderedControls = {}
+		local byPath = {}
 		for _, control in ipairs(NS.settingsControls or {}) do
+			local existing = byPath[control.path]
+			if not existing then
+				byPath[control.path] = control
+				orderedControls[#orderedControls + 1] = control
+			elseif existing.page == "dashboard" and control.page ~= "dashboard" then
+				for index, item in ipairs(orderedControls) do
+					if item == existing then
+						orderedControls[index] = control
+						break
+					end
+				end
+				byPath[control.path] = control
+			end
+		end
+
+		for _, control in ipairs(orderedControls) do
 			if matchesQuery(control, tokens) then
 				local entry = searchRows[control.path]
 				if not entry then
@@ -1665,8 +1858,8 @@ function NS:SearchSettings(query)
 			searchHint:Hide()
 		else
 			searchHint:Show()
-			searchHint:SetText(#tokens == 0 and "Type to search every setting."
-				or "No setting matches that.")
+			searchHint:SetText(#tokens == 0 and tr("Type to search every setting.")
+				or tr("No setting matches that."))
 		end
 	end
 
@@ -1740,7 +1933,7 @@ local function createFrame()
 	W.Panel(searchBox, C.field, C.edge)
 	created.searchBox = searchBox
 
-	local searchPlaceholder = W.Text(titleBar, "Search settings...", nil, 0, 260, "regular", 13, C.dim)
+	local searchPlaceholder = W.Text(titleBar, tr("Search settings..."), nil, 0, 260, "regular", 13, C.dim)
 	searchPlaceholder:SetPoint("LEFT", searchBox, "LEFT", 11, 0)
 	searchPlaceholder:SetJustifyV("MIDDLE")
 	created.searchPlaceholder = searchPlaceholder
@@ -1815,7 +2008,7 @@ local function createFrame()
 		end
 	end
 
-	local hint = W.Text(sidebar, "/nsct  ·  ESC to close", 14, 0, SIDEBAR_WIDTH - 28, "regular", 11, C.dim)
+	local hint = W.Text(sidebar, tr("/nsct  ·  ESC to close"), 14, 0, SIDEBAR_WIDTH - 28, "regular", 11, C.dim)
 	hint:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMLEFT", 14, 28)
 
 	if version ~= "" then
@@ -1832,11 +2025,11 @@ local function createFrame()
 	created.pageTitle = W.Text(contentHeader, "", 0, 0, CONTENT_WIDTH - 120, "semibold", 18, C.bright)
 	created.pageDescription = W.Text(contentHeader, "", 0, -24, CONTENT_WIDTH - 110, "regular", 12, C.muted)
 
-	local resetPage = W.Button(contentHeader, "Reset page", 96, 24, function()
+	local resetPage = W.Button(contentHeader, tr("Reset page"), 96, 24, function()
 		if NS.ResetPage then NS:ResetPage(selectedPageId) end
 	end, "quiet")
 	resetPage:SetPoint("TOPRIGHT", contentHeader, "TOPRIGHT", 0, 2)
-	resetPage.tooltip = "Set every option on this page back to its default"
+	resetPage.tooltip = tr("Set every option on this page back to its default")
 	created.resetPageButton = resetPage
 
 	-- Footer: a status line. A control that rejects a value has to say so somewhere the
@@ -1853,11 +2046,11 @@ local function createFrame()
 	footerRule:SetPoint("TOPLEFT", footer, "TOPLEFT", 0, 0)
 	footerRule:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, 0)
 
-	created.statusText = W.Text(footer, "Changes apply immediately.", nil, 0, CONTENT_WIDTH, "regular", 12, C.muted)
+	created.statusText = W.Text(footer, tr("Changes apply immediately."), nil, 0, CONTENT_WIDTH, "regular", 12, C.muted)
 	created.statusText:SetPoint("LEFT", footer, "LEFT", SIDEBAR_WIDTH + PAD_LEFT - 1, 0)
 	created.statusText:SetJustifyV("MIDDLE")
 
-	local footerInfo = W.Text(footer, clientLabel() .. "  ·  " .. sourceLabel(), nil, 0, 220, "regular", 12, C.dim)
+	local footerInfo = W.Text(footer, clientLabel() .. "  ·  " .. sourceLabel(), nil, 0, 260, "regular", 12, C.dim)
 	footerInfo:SetPoint("RIGHT", footer, "RIGHT", -PAD_RIGHT - 18, 0)
 	footerInfo:SetJustifyH("RIGHT")
 
@@ -1940,8 +2133,8 @@ function NS:ResetPage(id)
 	refreshing = false
 
 	NS:RefreshSettings()
-	NS:SetStatus(reset > 0 and ("Reset %d setting(s) on this page."):format(reset)
-		or "This page has nothing to reset.", reset > 0 and "good" or nil)
+	NS:SetStatus(reset > 0 and (tr("Reset %d setting(s) on this page.")):format(reset)
+		or tr("This page has nothing to reset."), reset > 0 and "good" or nil)
 end
 
 function NS:RefreshSettings()

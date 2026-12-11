@@ -65,6 +65,7 @@ local MSQ = LibStub("Masque", true)
 ---@class NameplateSCT : AceAddon-3.0, AceConsole-3.0, AceEvent-3.0
 ---@field db any
 ---@field frame NameplateSCTFrame
+---@field L table<string, string>
 ---@field W any palette and widget helpers, installed by Options/Widgets.lua
 ---@field OpenDashboard (fun(self: NameplateSCT))? installed by Options/Settings.lua
 ---@field screenAnchors table?
@@ -77,6 +78,7 @@ local NameplateSCT = AceAddon:NewAddon("NameplateSCT", "AceConsole-3.0", "AceEve
 -- _G.NameplateSCT, so without this line both modules return at their first statement: no
 -- palette, no dashboard, and /nsct silently falls through to the Blizzard AddOns panel.
 _G.NameplateSCT = NameplateSCT
+NameplateSCT.L = L
 local addonFrame = CreateFrame("Frame", nil, UIParent)
 ---@cast addonFrame NameplateSCTFrame
 NameplateSCT.frame = addonFrame
@@ -388,6 +390,13 @@ local function countDrop(reason)
 	d.lastDropAt = GetTime()
 end
 NameplateSCT.countDrop = countDrop
+
+---@param reason string?
+---@return string
+function NameplateSCT:FormatDropReason(reason)
+	if not reason then return "" end
+	return (L and rawget(L, reason)) or tostring(reason)
+end
 
 ------------
 -- LOCALS --
@@ -1324,24 +1333,31 @@ end
 --- Whether the client can still draw its own numbers, read from the client rather than from
 --- our own write. A dashboard that trusts the write is how 1.64 reported green while Blizzard
 --- kept drawing: the CVar read "0" and nothing consulted it.
----@return boolean stopped, string reason
+---@return boolean stopped, string reason, string localizedReason
 function NameplateSCT:GetBlizzardFCTStatus()
 	local registered = isCombatTextRegistered()
 	if registered == true then
-		return false, "the client is still drawing its own text"
+		local key = "the client is still drawing its own text"
+		return false, key, (L and rawget(L, key)) or key
 	end
 	local master = readBlizzardCvar(BLIZZARD_FCT_MASTER_CVAR)
 	if master ~= nil and master ~= "0" then
-		return false, BLIZZARD_FCT_MASTER_CVAR .. " still reads " .. tostring(master)
+		local raw = BLIZZARD_FCT_MASTER_CVAR .. " still reads " .. tostring(master)
+		local fmt = L and rawget(L, "%s still reads %s")
+		return false, raw, fmt and fmt:format(BLIZZARD_FCT_MASTER_CVAR, tostring(master)) or raw
 	end
 	local steered, stillOn = self:GetBlizzardFCTState()
 	if stillOn > 0 then
-		return false, stillOn .. " of " .. steered .. " text switches are still on"
+		local raw = stillOn .. " of " .. steered .. " text switches are still on"
+		local fmt = L and rawget(L, "%d of %d text switches are still on")
+		return false, raw, fmt and fmt:format(stillOn, steered) or raw
 	end
 	if registered == nil and master == nil and steered == 0 then
-		return true, "this client has no combat-text switch"
+		local key = "this client has no combat-text switch"
+		return true, key, (L and rawget(L, key)) or key
 	end
-	return true, "Blizzard's combat text is off"
+	local key = "Blizzard's combat text is off"
+	return true, key, (L and rawget(L, key)) or key
 end
 
 -- Addons that draw their own numbers in the same place. If one of these is loaded, "I turned
@@ -4610,15 +4626,15 @@ local menu = {
 		},
 		openDashboard = {
 			type = 'execute',
-			name = "Open NameplateSCT dashboard",
-			desc = "Opens the settings window. /nsct opens the same window.",
+			name = L["Open NameplateSCT dashboard"],
+			desc = L["Opens the settings window. /nsct opens the same window."],
 			func = function() NameplateSCT:OpenMenu() end,
 			order = 2,
 			width = "full",
 		},
 		whereSettingsLive = {
 			type = 'description',
-			name = "Every setting, the profiles and the live combat-source counters are in that window.",
+			name = L["Every setting, the profiles and the live combat-source counters are in that window."],
 			order = 3,
 			width = "full",
 		},
@@ -4674,8 +4690,8 @@ if isMidnight then
 		},
 		openDashboard = {
 			type = 'execute',
-			name = "Open NameplateSCT dashboard",
-			desc = "Opens the settings window. /nsct opens the same window.",
+			name = L["Open NameplateSCT dashboard"],
+			desc = L["Opens the settings window. /nsct opens the same window."],
 			func = function() NameplateSCT:OpenMenu() end,
 			order = 7,
 			width = "full",
@@ -4699,7 +4715,7 @@ function NameplateSCT:OpenMenu()
 	local openDashboard = self.OpenDashboard
 	if not openDashboard then
 		if self.Print then
-			self:Print("the settings window did not load; the NameplateSCT section in the AddOns options opens it.")
+			self:Print(L["the settings window did not load; the NameplateSCT section in the AddOns options opens it."])
 		end
 		self:OpenLegacyOptions()
 		return
@@ -4707,7 +4723,7 @@ function NameplateSCT:OpenMenu()
 
 	local opened, err = pcall(openDashboard, self)
 	if not opened and self.Print then
-		self:Print("could not open the settings window: " .. tostring(err))
+		self:Print((L["could not open the settings window: %s"]):format(tostring(err)))
 	end
 end
 

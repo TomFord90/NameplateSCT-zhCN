@@ -4,6 +4,10 @@
 ## Author: AcidBomb
 ## SavedVariables: NameplateSCTDB
 ## Notes: Nameplate-based scrolling combat text.
+## Title-zhCN: NameplateSCT 姓名板浮动战斗文字
+## Notes-zhCN: 基于姓名板的浮动战斗文字插件（输入 /nsct 打开设置）。
+## Title-zhTW: NameplateSCT 姓名板浮動戰鬥文字
+## Notes-zhTW: 基於姓名板的浮動戰鬥文字插件（輸入 /nsct 開啟設定）。
 ## OptionalDeps: Ace3, LibEasing
 ## AllowLoadGameType: camelot
 ## IconTexture: Interface\Addons\NameplateSCT\logo.tga

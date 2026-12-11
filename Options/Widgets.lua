@@ -16,6 +16,11 @@ if not NS then return end
 local W = {}
 NS.W = W
 
+local L = NS.L
+local function tr(key)
+	return (L and rawget(L, key)) or key
+end
+
 local MEDIA = "Interface\\AddOns\\NameplateSCT\\Media\\"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 
@@ -172,7 +177,9 @@ function W.Title(parent, text, x, y)
 end
 
 function W.Upper(parent, text, x, y, color)
-	local fs = W.Text(parent, string.upper(text), x, y, nil, "semibold", 10, color or C.dim)
+	local locale = GetLocale and GetLocale()
+	local isCJK = CJK[locale]
+	local fs = W.Text(parent, isCJK and text or string.upper(text), x, y, nil, "semibold", isCJK and 11 or 10, color or C.dim)
 	return fs
 end
 
@@ -703,7 +710,7 @@ function W.SelectRow(parent, y, label, options, get, set, width, isEnabled)
 	button:SetScript("OnEnter", function(self)
 		if not self.isDisabled then W.Recolor(self, C.fieldHover) end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Click to choose", 1, 1, 1, 1, true)
+		GameTooltip:SetText(tr("Click to choose"), 1, 1, 1, 1, true)
 		GameTooltip:Show()
 	end)
 	button:SetScript("OnLeave", function(self)
@@ -780,30 +787,30 @@ end
 -- one popup in the addon; picking a swatch writes the hex value directly.
 
 local COLOUR_PRESETS = {
-	{ value = "ffffff", text = "White", swatch = "ffffff" },
-	{ value = "c0c0c0", text = "Silver", swatch = "c0c0c0" },
-	{ value = "808080", text = "Grey", swatch = "808080" },
-	{ value = "404040", text = "Dark grey", swatch = "404040" },
-	{ value = "000000", text = "Black", swatch = "000000" },
-	{ value = "e74c3c", text = "Crimson", swatch = "e74c3c" },
-	{ value = "ff0000", text = "Red", swatch = "ff0000" },
-	{ value = "ff8000", text = "Orange", swatch = "ff8000" },
-	{ value = "ff8d0a", text = "NameplateSCT orange", swatch = "ff8d0a" },
-	{ value = "f1c40f", text = "Gold", swatch = "f1c40f" },
-	{ value = "ffff00", text = "Yellow", swatch = "ffff00" },
-	{ value = "80ff00", text = "Lime", swatch = "80ff00" },
-	{ value = "2ecc71", text = "Emerald", swatch = "2ecc71" },
-	{ value = "00ff00", text = "Green", swatch = "00ff00" },
-	{ value = "1abc9c", text = "Teal", swatch = "1abc9c" },
-	{ value = "00ffff", text = "Cyan", swatch = "00ffff" },
-	{ value = "0080ff", text = "Sky", swatch = "0080ff" },
-	{ value = "0000ff", text = "Blue", swatch = "0000ff" },
-	{ value = "9b59b6", text = "Amethyst", swatch = "9b59b6" },
-	{ value = "8000ff", text = "Purple", swatch = "8000ff" },
-	{ value = "ff00ff", text = "Magenta", swatch = "ff00ff" },
-	{ value = "ff0080", text = "Pink", swatch = "ff0080" },
-	{ value = "c69c6d", text = "Tan", swatch = "c69c6d" },
-	{ value = "8b4513", text = "Brown", swatch = "8b4513" },
+	{ value = "ffffff", text = tr("White"), rawText = "White", swatch = "ffffff" },
+	{ value = "c0c0c0", text = tr("Silver"), rawText = "Silver", swatch = "c0c0c0" },
+	{ value = "808080", text = tr("Grey"), rawText = "Grey", swatch = "808080" },
+	{ value = "404040", text = tr("Dark grey"), rawText = "Dark grey", swatch = "404040" },
+	{ value = "000000", text = tr("Black"), rawText = "Black", swatch = "000000" },
+	{ value = "e74c3c", text = tr("Crimson"), rawText = "Crimson", swatch = "e74c3c" },
+	{ value = "ff0000", text = tr("Red"), rawText = "Red", swatch = "ff0000" },
+	{ value = "ff8000", text = tr("Orange"), rawText = "Orange", swatch = "ff8000" },
+	{ value = "ff8d0a", text = tr("NameplateSCT orange"), rawText = "NameplateSCT orange", swatch = "ff8d0a" },
+	{ value = "f1c40f", text = tr("Gold"), rawText = "Gold", swatch = "f1c40f" },
+	{ value = "ffff00", text = tr("Yellow"), rawText = "Yellow", swatch = "ffff00" },
+	{ value = "80ff00", text = tr("Lime"), rawText = "Lime", swatch = "80ff00" },
+	{ value = "2ecc71", text = tr("Emerald"), rawText = "Emerald", swatch = "2ecc71" },
+	{ value = "00ff00", text = tr("Green"), rawText = "Green", swatch = "00ff00" },
+	{ value = "1abc9c", text = tr("Teal"), rawText = "Teal", swatch = "1abc9c" },
+	{ value = "00ffff", text = tr("Cyan"), rawText = "Cyan", swatch = "00ffff" },
+	{ value = "0080ff", text = tr("Sky"), rawText = "Sky", swatch = "0080ff" },
+	{ value = "0000ff", text = tr("Blue"), rawText = "Blue", swatch = "0000ff" },
+	{ value = "9b59b6", text = tr("Amethyst"), rawText = "Amethyst", swatch = "9b59b6" },
+	{ value = "8000ff", text = tr("Purple"), rawText = "Purple", swatch = "8000ff" },
+	{ value = "ff00ff", text = tr("Magenta"), rawText = "Magenta", swatch = "ff00ff" },
+	{ value = "ff0080", text = tr("Pink"), rawText = "Pink", swatch = "ff0080" },
+	{ value = "c69c6d", text = tr("Tan"), rawText = "Tan", swatch = "c69c6d" },
+	{ value = "8b4513", text = tr("Brown"), rawText = "Brown", swatch = "8b4513" },
 }
 W.COLOUR_PRESETS = COLOUR_PRESETS
 
@@ -844,7 +851,7 @@ function W.ColourRow(parent, y, label, get, set, width, onCommit, isEnabled)
 	swatch:SetScript("OnEnter", function(self)
 		W.Recolor(self, C.fieldHover)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Pick a colour, or type a hex value below", 1, 1, 1, 1, true)
+		GameTooltip:SetText(tr("Pick a colour, or type a hex value below"), 1, 1, 1, 1, true)
 		GameTooltip:Show()
 	end)
 	swatch:SetScript("OnLeave", function(self)
